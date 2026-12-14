@@ -32,7 +32,9 @@ jobs:
             exit 1
           fi
 
+          set +o pipefail
           yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses
+          set -o pipefail
 
           "$SDKMANAGER" --sdk_root="$ANDROID_HOME" \
             "platform-tools" \
@@ -59,13 +61,11 @@ jobs:
           fi
 
           PROJECT_DIR="$(dirname "$PROJECT_FILE")"
-
           echo "Project directory: $PROJECT_DIR"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
       - name: Build APK
-        run: |
-          gradle -p "$PROJECT_DIR" --no-daemon assembleDebug
+        run: gradle -p "$PROJECT_DIR" --no-daemon assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
