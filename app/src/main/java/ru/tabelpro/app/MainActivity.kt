@@ -59,6 +59,10 @@ private fun TabelProApp() {
     var food by remember { mutableStateOf(emptyList<FoodExpense>()) }
     var settings by remember { mutableStateOf(readSettings(prefs)) }
     var month by remember { mutableStateOf(YearMonth.now()) }
+    var periodMode by remember { mutableStateOf("Месяц") }
+    var periodMenuExpanded by remember { mutableStateOf(false) }
+    var customStart by remember { mutableStateOf(YearMonth.now().atDay(1).toString()) }
+    var customEnd by remember { mutableStateOf(YearMonth.now().atEndOfMonth().toString()) }
     var tab by remember { mutableIntStateOf(0) }
     var dialogKind by remember { mutableStateOf<String?>(null) }
     var editId by remember { mutableStateOf<String?>(null) }
@@ -98,9 +102,28 @@ private fun TabelProApp() {
         }
     }
 
-    val mShifts = shifts.filter { it.date.startsWith(month.toString()) }
-    val mPayments = payments.filter { it.date.startsWith(month.toString()) }
-    val mFood = food.filter { it.date.startsWith(month.toString()) }
+    val periodStart = when (periodMode) {
+        "1–15" -> month.atDay(1)
+        "16–конец" -> month.atDay(16)
+        "Произвольный" -> runCatching { LocalDate.parse(customStart) }.getOrDefault(month.atDay(1))
+        else -> month.atDay(1)
+    }
+    val periodEnd = when (periodMode) {
+        "1–15" -> month.atDay(15)
+        "16–конец" -> month.atEndOfMonth()
+        "Произвольный" -> runCatching { LocalDate.parse(customEnd) }.getOrDefault(month.atEndOfMonth())
+        else -> month.atEndOfMonth()
+    }
+    val validPeriod = !periodEnd.isBefore(periodStart)
+    fun inPeriod(value: String): Boolean {
+        if (!validPeriod) return false
+        val parsed = runCatching { LocalDate.parse(value) }.getOrNull() ?: return false
+        return !parsed.isBefore(periodStart) && !parsed.isAfter(periodEnd)
+    }
+    val mShifts = shifts.filter { inPeriod(it.date) }
+    val mPayments = payments.filter { inPeriod(it.date) }
+    val mFood = food.filter { inPeriod(it.date) }
+    val calendarShifts = shifts.filter { it.date.startsWith(month.toString()) }
     val regularHours = mShifts.sumOf { it.hours }
     val overtimeHours = mShifts.sumOf { it.overtime }
     val regularPay = mShifts.sumOf { it.hours * it.rate }
@@ -132,6 +155,55 @@ private fun TabelProApp() {
                 Text(month.month.getDisplayName(java.time.format.TextStyle.FULL, Locale("ru")).replaceFirstChar { it.uppercase() } + " " + month.year, fontWeight = FontWeight.SemiBold)
                 TextButton(onClick = { month = month.plusMonths(1) }) { Text("›") }
             }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box {
+                    Button(onClick = { periodMenuExpanded = true }) {
+                        Text("Период: $periodMode")
+                    }
+                    DropdownMenu(
+                        expanded = periodMenuExpanded,
+                        onDismissRequest = { periodMenuExpanded = false }
+                    ) {
+                        listOf("Месяц", "1–15", "16–конец", "Произвольный").forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(option) },
+                                onClick = {
+                                    periodMode = option
+                                    periodMenuExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            if (periodMode == "Произвольный") {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = customStart,
+                        onValueChange = { customStart = it },
+                        label = { Text("С даты") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = customEnd,
+                        onValueChange = { customEnd = it },
+                        label = { Text("По дату") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            if (!validPeriod) {
+                Text(
+                    "Дата окончания не может быть раньше даты начала",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
             when (tab) {
                 0 -> LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
                     item { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { StatCard("Остаток к получению", money(balance), true, Modifier.weight(1f)); StatCard("Начислено", money(earned), false, Modifier.weight(1f)) } }
@@ -143,7 +215,7 @@ private fun TabelProApp() {
                     items(mShifts.take(5)) { s -> EntryRow("${s.date} · Смена", "${fmt(s.hours)} ч + ${fmt(s.overtime)} ч переработки", money(s.hours*s.rate+s.overtime*s.rate*settings.overtimeCoef), { openEntry("shift", s.id) }, { scope.launch { dao.deleteShift(s.id); refresh() } }) }
                 }
                 1 -> LazyColumn(contentPadding = PaddingValues(bottom = 20.dp)) {
-                    item { Text("Календарь", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold); Spacer(Modifier.height(8.dp)); CalendarMonth(month, mShifts.map { it.date }.toSet()) { d -> openEntry("shift", shifts.find { it.date == d }?.id, d) } }
+                    item { Text("Календарь", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold); Spacer(Modifier.height(8.dp)); CalendarMonth(month, calendarShifts.map { it.date }.toSet()) { d -> openEntry("shift", shifts.find { it.date == d }?.id, d) } }
                 }
                 2 -> LazyColumn(contentPadding = PaddingValues(bottom = 20.dp)) {
                     item { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { Text("Рабочие смены", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold); Button(onClick = { openEntry("shift") }) { Text("＋ Смена") } } }
