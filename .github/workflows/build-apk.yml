@@ -3,7 +3,9 @@ name: Build Табель PRO APK
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches:
+      - main
+      - feature/period-selector
 
 permissions:
   contents: read
