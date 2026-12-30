@@ -6,6 +6,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -89,6 +95,7 @@ private fun TabelProApp() {
         )
     }
     var selectedCalendarDate by remember { mutableStateOf<String?>(null) }
+    var calendarDialogMode by remember { mutableStateOf("info") }
     val periodColors = listOf(
         0xFFBBDEFB, 0xFFC8E6C9, 0xFFFFE0B2,
         0xFFE1BEE7, 0xFFB2DFDB, 0xFFFFCDD2
@@ -240,9 +247,23 @@ private fun TabelProApp() {
                         Spacer(Modifier.height(8.dp))
                         CalendarMonth(
                             month,
-                            calendarShifts.associate { it.date to (it.hours + it.overtime) },
-                            periods
-                        ) { d -> selectedCalendarDate = d }
+                            calendarShifts.groupBy { it.date }.mapValues { e ->
+                                e.value.sumOf { it.hours + it.overtime }
+                            },
+                            calendarShifts.groupBy { it.date }.mapValues { e ->
+                                e.value.map { it.note }.filter { it.isNotBlank() }
+                                    .distinct().joinToString(" · ")
+                            },
+                            periods,
+                            onDay = { d ->
+                                selectedCalendarDate = d
+                                calendarDialogMode = "info"
+                            },
+                            onLongDay = { d ->
+                                selectedCalendarDate = d
+                                calendarDialogMode = "period"
+                            }
+                        )
                     }
                     item {
                         Spacer(Modifier.height(12.dp))
@@ -279,44 +300,97 @@ private fun TabelProApp() {
 
     if (selectedCalendarDate != null) {
         val chosen = selectedCalendarDate!!
+        val dayShifts = shifts.filter { it.date == chosen }
+        val dayPayments = payments.filter { it.date == chosen }
+        val dayFood = food.filter { it.date == chosen }
         val active = periods.lastOrNull { it.end == null }
-        AlertDialog(
-            onDismissRequest = { selectedCalendarDate = null },
-            title = { Text("Дата $chosen") },
-            text = { Text("Выбери действие для расчётного периода или отметь смену.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    val updated = periods.map {
-                        if (it.end == null) it.copy(end = LocalDate.parse(chosen).minusDays(1).toString()) else it
-                    }
-                    val color = periodColors[periods.size % periodColors.size]
-                    savePeriods(updated + PayPeriod(chosen, null, color))
-                    customStart = chosen
-                    customEnd = LocalDate.now().toString()
-                    periodMode = "Произвольный"
-                    selectedCalendarDate = null
-                }) { Text(if (active == null) "Начать период" else "Новый период") }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = {
-                        if (active != null && !LocalDate.parse(chosen).isBefore(LocalDate.parse(active.start))) {
-                            savePeriods(periods.map {
-                                if (it == active) it.copy(end = chosen) else it
-                            })
-                            customStart = active.start
-                            customEnd = chosen
-                            periodMode = "Произвольный"
+        val chosenDate = LocalDate.parse(chosen)
+
+        if (calendarDialogMode == "info") {
+            AlertDialog(
+                onDismissRequest = { selectedCalendarDate = null },
+                title = { Text("Информация за $chosen") },
+                text = {
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (dayShifts.isEmpty()) Text("Смен нет")
+                        dayShifts.forEach { shift ->
+                            Text("Смена: ${fmt(shift.hours)} ч")
+                            Text("Переработка: ${fmt(shift.overtime)} ч")
+                            if (shift.note.isNotBlank()) Text("Примечание: ${shift.note}")
                         }
-                        selectedCalendarDate = null
-                    }) { Text("Закончить период") }
+                        dayPayments.forEach {
+                            Text("${it.type}: ${money(it.amount)}")
+                            if (it.note.isNotBlank()) Text(it.note)
+                        }
+                        dayFood.forEach {
+                            Text("Столовая: ${money(it.amount)}")
+                            if (it.note.isNotBlank()) Text(it.note)
+                        }
+                    }
+                },
+                confirmButton = {
                     TextButton(onClick = {
                         selectedCalendarDate = null
-                        openEntry("shift", shifts.find { it.date == chosen }?.id, chosen)
-                    }) { Text("Смена") }
+                        openEntry("shift", dayShifts.firstOrNull()?.id, chosen)
+                    }) {
+                        Text(if (dayShifts.isEmpty()) "Добавить смену" else "Изменить смену")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { selectedCalendarDate = null }) { Text("Закрыть") }
                 }
-            }
-        )
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = { selectedCalendarDate = null },
+                title = { Text("Расчётный период") },
+                text = { Text("Дата: $chosen\nВыбери начало нового периода или дату его окончания.") },
+                confirmButton = {
+                    TextButton(
+                        enabled = active == null ||
+                            chosenDate.isAfter(LocalDate.parse(active.start)),
+                        onClick = {
+                            val updated = periods.map {
+                                if (it.end == null) it.copy(
+                                    end = chosenDate.minusDays(1).toString()
+                                ) else it
+                            }
+                            val color = periodColors[periods.size % periodColors.size]
+                            savePeriods(updated + PayPeriod(chosen, null, color))
+                            customStart = chosen
+                            customEnd = LocalDate.now().toString()
+                            periodMode = "Произвольный"
+                            selectedCalendarDate = null
+                        }
+                    ) { Text(if (active == null) "Начать период" else "Новый период") }
+                },
+                dismissButton = {
+                    Row {
+                        TextButton(
+                            enabled = active != null &&
+                                !chosenDate.isBefore(LocalDate.parse(active.start)),
+                            onClick = {
+                                if (active != null) {
+                                    savePeriods(periods.map {
+                                        if (it == active) it.copy(end = chosen) else it
+                                    })
+                                    customStart = active.start
+                                    customEnd = chosen
+                                    periodMode = "Произвольный"
+                                }
+                                selectedCalendarDate = null
+                            }
+                        ) { Text("Закончить период") }
+                        TextButton(onClick = {
+                            selectedCalendarDate = null
+                        }) { Text("Отмена") }
+                    }
+                }
+            )
+        }
     }
 
     if (dialogKind != null) {
@@ -358,8 +432,10 @@ private fun fmt(v: Double) = if (v % 1.0 == 0.0) v.toInt().toString() else Strin
 @Composable private fun CalendarMonth(
     month: YearMonth,
     hoursByDate: Map<String, Double>,
+    notesByDate: Map<String, String>,
     periods: List<PayPeriod>,
-    onDay: (String) -> Unit
+    onDay: (String) -> Unit,
+    onLongDay: (String) -> Unit
 ) {
     val first = month.atDay(1)
     val offset = first.dayOfWeek.value - 1
@@ -375,43 +451,58 @@ private fun fmt(v: Double) = if (v % 1.0 == 0.0) v.toInt().toString() else Strin
                     val dayNum = rowIndex * 7 + col - offset + 1
                     if (dayNum in 1..month.lengthOfMonth()) {
                         val d = month.atDay(dayNum).toString()
+                        val date = LocalDate.parse(d)
                         val period = periods.firstOrNull { p ->
-                            !LocalDate.parse(d).isBefore(LocalDate.parse(p.start)) &&
-                            (p.end == null || !LocalDate.parse(d).isAfter(LocalDate.parse(p.end)))
+                            !date.isBefore(LocalDate.parse(p.start)) &&
+                            (p.end == null || !date.isAfter(LocalDate.parse(p.end)))
                         }
                         val bg = period?.let {
                             androidx.compose.ui.graphics.Color(it.color)
                         } ?: if (col >= 5) MaterialTheme.colorScheme.surfaceVariant
                            else MaterialTheme.colorScheme.surface
+                        val h = hoursByDate[d]
+                        val note = notesByDate[d]
+
                         Column(
-                            Modifier.weight(1f).height(66.dp),
+                            Modifier.weight(1f)
+                                .height(66.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(bg)
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant,
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .pointerInput(d) {
+                                    detectTapGestures(
+                                        onTap = { onDay(d) },
+                                        onLongPress = { onLongDay(d) }
+                                    )
+                                }
+                                .padding(2.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
-                            OutlinedButton(
-                                onClick = { onDay(d) },
-                                modifier = Modifier.fillMaxWidth().height(62.dp),
-                                contentPadding = PaddingValues(0.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(containerColor = bg)
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(dayNum.toString())
-                                    val h = hoursByDate[d]
-                                    if (h != null) {
-                                        Text(
-                                            "${fmt(h)} ч",
-                                            style = MaterialTheme.typography.labelSmall
-                                        )
-                                    }
-                                }
+                            Text(dayNum.toString(), style = MaterialTheme.typography.bodyMedium)
+                            if (h != null) {
+                                Text("${fmt(h)} ч", style = MaterialTheme.typography.labelSmall)
+                            }
+                            if (!note.isNullOrBlank()) {
+                                Text(
+                                    "✎ $note",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1
+                                )
                             }
                         }
-                    } else Spacer(Modifier.weight(1f))
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
                 }
             }
         }
         Text(
-            "Нажми на дату: начать или закончить период, добавить или изменить смену.",
+            "Короткое нажатие — информация за день. Долгое нажатие — управление периодом.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
